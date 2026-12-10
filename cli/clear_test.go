@@ -180,3 +180,41 @@ func TestClearCommandWithNonComparableKeyring(t *testing.T) {
 		})
 	}
 }
+
+// Clearing a login_session profile removes the stored sign-in, so the next use
+// signs in again; clearing everything removes every stored sign-in.
+func TestClearCommandRemovesLoginSessions(t *testing.T) {
+	const alice = "arn:aws:iam::111122223333:user/alice"
+	const bob = "arn:aws:iam::111122223333:user/bob"
+	configFile := writeTempConfig(t, []byte(`
+[profile alice]
+login_session = `+alice+`
+region = eu-west-1
+
+[profile bob]
+login_session = `+bob+`
+region = eu-west-1
+`))
+	newKeyring := func() keyring.Keyring {
+		return keyring.NewArrayKeyring([]keyring.Item{
+			{Key: "login:" + alice, Data: []byte(`{}`)},
+			{Key: "login:" + bob, Data: []byte(`{}`)},
+		})
+	}
+
+	kr := newKeyring()
+	if err := clearCommand(clearCommandInput{ProfileName: "alice"}, configFile, kr, nil); err != nil {
+		t.Fatalf("clearCommand error: %v", err)
+	}
+	if keys, _ := (&vault.LoginTokenKeyring{Keyring: kr}).Keys(); len(keys) != 1 || keys[0] != bob {
+		t.Errorf("login sessions left = %v, want only bob's", keys)
+	}
+
+	kr = newKeyring()
+	if err := clearCommand(clearCommandInput{}, configFile, kr, nil); err != nil {
+		t.Fatalf("clearCommand error: %v", err)
+	}
+	if keys, _ := (&vault.LoginTokenKeyring{Keyring: kr}).Keys(); len(keys) != 0 {
+		t.Errorf("login sessions left = %v, want none", keys)
+	}
+}

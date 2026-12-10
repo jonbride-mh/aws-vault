@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/alecthomas/kingpin/v2"
+	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/byteness/aws-vault/v7/vault"
 	"github.com/byteness/keyring"
 )
@@ -98,6 +99,15 @@ func oidcLabel(sessionName, startURL string) string {
 	return fmt.Sprintf("oidc:%s", id)
 }
 
+// loginLabel returns the Sessions-column label for a stored login session: the
+// account and identity it signs in as.
+func loginLabel(session string) string {
+	if a, err := arn.Parse(session); err == nil {
+		return fmt.Sprintf("login:%s:%s", a.AccountID, a.Resource)
+	}
+	return "login:" + session
+}
+
 func listCommand(input listCommandInput, awsConfigFile *vault.ConfigFile, keyring, sessionKeyring keyring.Keyring, out io.Writer) (err error) {
 	credentialKeyring := &vault.CredentialKeyring{Keyring: keyring}
 	oidcTokenKeyring := &vault.OIDCTokenKeyring{Keyring: credentialKeyring.Keyring}
@@ -110,6 +120,15 @@ func listCommand(input listCommandInput, awsConfigFile *vault.ConfigFile, keyrin
 	tokens, err := oidcTokenKeyring.Keys()
 	if err != nil {
 		return err
+	}
+
+	loginSessions, err := (&vault.LoginTokenKeyring{Keyring: credentialKeyring.Keyring}).Keys()
+	if err != nil {
+		return err
+	}
+	loginLabels := make(map[string]string, len(loginSessions))
+	for _, session := range loginSessions {
+		loginLabels[session] = loginLabel(session)
 	}
 
 	var cachedSessionLabels []string
@@ -165,6 +184,9 @@ func listCommand(input listCommandInput, awsConfigFile *vault.ConfigFile, keyrin
 		if label, ok := oidcTokenLabels[startURL]; ok {
 			allSessionLabels = append(allSessionLabels, label)
 		}
+	}
+	for _, session := range loginSessions {
+		allSessionLabels = append(allSessionLabels, loginLabels[session])
 	}
 	allSessionLabels = append(allSessionLabels, cachedSessionLabels...)
 
@@ -224,6 +246,10 @@ func listCommand(input listCommandInput, awsConfigFile *vault.ConfigFile, keyrin
 			if label, ok := oidcTokenLabels[startURL]; ok {
 				sessionLabels = append(sessionLabels, label)
 			}
+		}
+
+		if label, ok := loginLabels[profileSection.LoginSession]; ok {
+			sessionLabels = append(sessionLabels, label)
 		}
 
 		// check session keyring

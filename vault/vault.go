@@ -507,7 +507,7 @@ func (t *TempCredentialsCreator) primeWithGetSessionToken(config *ProfileConfig,
 
 func requiresRoleChainingDurationCap(credsProvider aws.CredentialsProvider) bool {
 	switch p := credsProvider.(type) {
-	case *SessionTokenProvider, *AssumeRoleProvider:
+	case *SessionTokenProvider, *AssumeRoleProvider, *LoginSessionProvider:
 		return true
 	case *CachedSessionProvider:
 		return requiresRoleChainingDurationCap(p.SessionProvider)
@@ -579,6 +579,11 @@ func (t *TempCredentialsCreator) GetProviderForProfile(config *ProfileConfig) (a
 		return NewSSORoleCredentialsProvider(t.Keyring.Keyring, t.SessionKeyring, config, !t.DisableCache, t.ParallelSafe)
 	}
 
+	if config.HasLoginSession() {
+		log.Printf("profile %s: using login session %s", config.ProfileName, config.LoginSession)
+		return NewLoginSessionProvider(t.Keyring.Keyring, t.SessionKeyring, config, !t.DisableCache, t.ParallelSafe)
+	}
+
 	if config.HasWebIdentity() {
 		log.Printf("profile %s: using web identity", config.ProfileName)
 		return NewAssumeRoleWithWebIdentityProvider(t.SessionKeyring, config, !t.DisableCache, t.ParallelSafe)
@@ -618,6 +623,8 @@ func AccountIDForProfile(config *ProfileConfig, keyring *CredentialKeyring) (str
 		}
 	case config.HasSSOStartURL():
 		accountID = config.SSOAccountID
+	case config.HasLoginSession():
+		accountID = accountIDFromARN(config.LoginSession)
 	case config.HasWebIdentity():
 		accountID = accountIDFromARN(config.RoleARN)
 	}

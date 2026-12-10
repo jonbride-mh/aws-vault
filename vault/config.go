@@ -156,6 +156,8 @@ type ProfileSection struct {
 	SourceIdentity          string `ini:"source_identity,omitempty"`
 	CredentialProcess       string `ini:"credential_process,omitempty"`
 	MfaProcess              string `ini:"mfa_process,omitempty"`
+	LoginSession            string `ini:"login_session,omitempty"`
+	LoginSessionMaxAge      string `ini:"login_session_max_age,omitempty"`
 }
 
 // SSOSessionSection is a [sso-session] section of the config file
@@ -472,6 +474,16 @@ func (cl *ConfigLoader) populateFromConfigFile(config *ProfileConfig, profileNam
 	if config.MfaProcess == "" {
 		config.MfaProcess = psection.MfaProcess
 	}
+	if config.LoginSession == "" {
+		config.LoginSession = psection.LoginSession
+	}
+	if config.LoginSessionMaxAge == 0 && psection.LoginSessionMaxAge != "" {
+		maxAge, err := time.ParseDuration(psection.LoginSessionMaxAge)
+		if err != nil || maxAge <= 0 {
+			return fmt.Errorf("parsing login_session_max_age profile setting: %q is not a positive duration such as 8h or 90m", psection.LoginSessionMaxAge)
+		}
+		config.LoginSessionMaxAge = maxAge
+	}
 	if sessionTags := psection.SessionTags; sessionTags != "" && config.SessionTags == nil {
 		err := config.SetSessionTags(sessionTags)
 		if err != nil {
@@ -490,12 +502,14 @@ func (cl *ConfigLoader) populateFromConfigFile(config *ProfileConfig, profileNam
 	} else if profileName != defaultSectionName {
 		// aws_account_id is not inherited from [default]: an account ID is specific to one set of
 		// credentials, so a default would mislabel every profile that does not set its own.
-		accountID := config.AccountID
+		// login_session names one identity in the same way, and `aws login` writes it to
+		// [default], where inheriting it would sign every other profile in as that identity.
+		accountID, loginSession := config.AccountID, config.LoginSession
 		err := cl.populateFromConfigFile(config, defaultSectionName)
 		if err != nil {
 			return err
 		}
-		config.AccountID = accountID
+		config.AccountID, config.LoginSession = accountID, loginSession
 	}
 
 	// Ignore source_profile if it recursively refers to the profile
@@ -769,6 +783,14 @@ type ProfileConfig struct {
 
 	// CredentialProcess specifies external command to run to get an AWS credential
 	CredentialProcess string
+
+	// LoginSession is the identity an AWS Sign-In (`aws login`) session signs in
+	// as, from the profile's login_session.
+	LoginSession string
+
+	// LoginSessionMaxAge is how long a sign-in is used for before aws-vault asks
+	// for a new one, from login_session_max_age. Zero leaves it to AWS Sign-In.
+	LoginSessionMaxAge time.Duration
 }
 
 // SetSessionTags parses a comma separated key=vaue string and sets Config.SessionTags map
@@ -827,6 +849,11 @@ func (c *ProfileConfig) HasSSOStartURL() bool {
 // HasWebIdentity reports whether the profile assumes a role with a web identity token.
 func (c *ProfileConfig) HasWebIdentity() bool {
 	return c.WebIdentityTokenFile != "" || c.WebIdentityTokenProcess != ""
+}
+
+// HasLoginSession reports whether the profile signs in with AWS Sign-In, like `aws login`.
+func (c *ProfileConfig) HasLoginSession() bool {
+	return c.LoginSession != ""
 }
 
 // HasCredentialProcess reports whether the profile gets credentials from a credential_process command.

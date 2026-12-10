@@ -1,0 +1,72 @@
+---
+title: Signing in with your console credentials (aws login)
+linkTitle: aws login
+weight: 8
+---
+
+[`aws login`](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sign-in.html) signs in to the AWS CLI with
+the credentials you use for the AWS Management Console, in the browser, without access keys. It is for accounts where
+IAM Identity Center (SSO) is not set up: an IAM user, the root user, or a role you sign in to the console with.
+
+The AWS CLI keeps the resulting session in `~/.aws/login/cache` as plain text: the session credentials, the refresh
+token and the private key the refresh token is bound to. AWS Vault runs the same sign-in itself and keeps the session in
+your keyring instead.
+
+## Configuration
+
+A profile signs in with AWS Sign-In when it has `login_session`:
+
+* `login_session` The identity to sign in as: the ARN of the IAM user, root user or role, for example
+  `arn:aws:iam::111122223333:user/alice`. This is the setting `aws login` writes, so a profile you already use with
+  `aws login` works as it is. AWS Vault checks that the identity you sign in as in the browser is this one, and refuses
+  to keep the session otherwise. For a role, any session of that role matches. In `[default]`, where `aws login`
+  without `--profile` writes it, it applies to the default profile and to profiles that `include_profile = default`,
+  not to every profile.
+* `region` The region to sign in to. Required.
+* `login_session_max_age` Optional. How long AWS Vault keeps using one sign-in before it asks you to sign in again,
+  for example `4h`. Without it you sign in again only when AWS Sign-In ends the session.
+
+```ini
+[profile login]
+login_session = arn:aws:iam::111122223333:user/alice
+login_session_max_age = 8h
+region = eu-west-1
+
+[profile deploy]
+source_profile = login
+role_arn = arn:aws:iam::444455556666:role/Deploy
+region = eu-west-1
+```
+
+```shell
+$ aws-vault exec deploy -- aws sts get-caller-identity
+Opening the AWS sign-in page for arn:aws:iam::111122223333:user/alice in your default browser (use Ctrl-C to abort)
+https://eu-west-1.signin.aws.amazon.com/v1/authorize?...
+```
+
+The first time, AWS Vault opens the sign-in page in your browser, like `aws login`. After that it gets new credentials
+with the refresh token, without the browser, until the session ends or `login_session_max_age` passes, and then opens
+the browser again. `--stdout` and `--browser` work as they do for [SSO](../sso/#signing-in).
+
+The browser must be on the same machine as AWS Vault: the sign-in returns to AWS Vault on `127.0.0.1`. Signing in with
+a browser on another machine, for example over SSH, is not supported yet.
+
+## Credential lifetimes
+
+AWS Sign-In issues session credentials that last at most 15 minutes. `aws-vault exec` puts credentials in the
+environment, so a command that runs for longer than that loses access. For long-running commands, use
+`aws-vault exec --server`, which serves fresh credentials as the command needs them, or use the profile through
+[`credential_process`](../credential-process/).
+
+Assuming a role from a sign-in session is role chaining, which AWS limits to one hour, so AWS Vault caps
+`duration_seconds` to one hour for roles sourced from a `login_session` profile.
+
+## Managing sign-ins
+
+`aws-vault list` shows a stored sign-in in the Sessions column of the profiles that use it, as
+`login:<account>:<identity>`. `aws-vault clear <profile>` removes the profile's sign-in, so the next use signs in
+again; `aws-vault clear` removes every stored sign-in.
+
+With `--parallel-safe`, only one AWS Vault process at a time refreshes a session or opens the browser for it. Each
+refresh token can be used only once, so without it, processes refreshing the same session at the same moment can end it
+and make you sign in again.
