@@ -50,6 +50,9 @@ type fakeSignin struct {
 	refreshes     int
 	authorizes    int
 	rejectRefresh string // error code to answer refreshes with, e.g. TOKEN_EXPIRED
+	expireCode    bool   // answer the code exchange with AUTHCODE_EXPIRED
+	clientID      string // the client the last authorize request was for
+	boundClient   string // the client the session was signed in with
 }
 
 func (f *fakeSignin) fail(w http.ResponseWriter, format string, args ...any) {
@@ -91,20 +94,33 @@ func (f *fakeSignin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/authorize":
 		f.authorizes++
 		q := r.URL.Query()
-		redirect, err := url.Parse(q.Get("redirect_uri"))
-		if err != nil || redirect.Scheme != "http" || redirect.Hostname() != "127.0.0.1" || redirect.Path != "/oauth/callback" {
-			f.fail(w, "authorize: redirect_uri %q is not the loopback callback", q.Get("redirect_uri"))
-			return
-		}
-		if q.Get("client_id") != "arn:aws:signin:::devtools/same-device" || q.Get("response_type") != "code" ||
-			q.Get("code_challenge_method") != "SHA-256" || q.Get("code_challenge") == "" ||
-			q.Get("scope") != "openid" || q.Get("state") == "" {
+		if q.Get("response_type") != "code" || q.Get("code_challenge_method") != "SHA-256" ||
+			q.Get("code_challenge") == "" || q.Get("scope") != "openid" || q.Get("state") == "" {
 			f.fail(w, "authorize: unexpected query %v", q)
 			return
 		}
-		f.challenge, f.redirectURI, f.codeUsed = q.Get("code_challenge"), q.Get("redirect_uri"), false
 		back := url.Values{"state": {q.Get("state")}, "code": {"auth-code"}}
-		http.Redirect(w, r, f.redirectURI+"?"+back.Encode(), http.StatusFound)
+		switch q.Get("client_id") {
+		case "arn:aws:signin:::devtools/same-device":
+			redirect, err := url.Parse(q.Get("redirect_uri"))
+			if err != nil || redirect.Scheme != "http" || redirect.Hostname() != "127.0.0.1" || redirect.Path != "/oauth/callback" {
+				f.fail(w, "authorize: redirect_uri %q is not the loopback callback", q.Get("redirect_uri"))
+				return
+			}
+			f.challenge, f.redirectURI, f.codeUsed, f.clientID = q.Get("code_challenge"), q.Get("redirect_uri"), false, q.Get("client_id")
+			http.Redirect(w, r, f.redirectURI+"?"+back.Encode(), http.StatusFound)
+		case "arn:aws:signin:::devtools/cross-device":
+			// Sign-In honours only its own confirmation page for this client,
+			// which shows the result for the user to carry back.
+			if q.Get("redirect_uri") != f.url+"/v1/sessions/confirmation" {
+				f.fail(w, "authorize: redirect_uri %q is not the confirmation page", q.Get("redirect_uri"))
+				return
+			}
+			f.challenge, f.redirectURI, f.codeUsed, f.clientID = q.Get("code_challenge"), q.Get("redirect_uri"), false, q.Get("client_id")
+			_, _ = io.WriteString(w, base64.StdEncoding.EncodeToString([]byte(back.Encode())))
+		default:
+			f.fail(w, "authorize: client_id %q", q.Get("client_id"))
+		}
 
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/token":
 		key, err := verifyDPoP(r.Header.Get("DPoP"), f.url+"/v1/token")
@@ -119,10 +135,6 @@ func (f *fakeSignin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.fail(w, "token: %v", err)
 			return
 		}
-		if in.ClientID != "arn:aws:signin:::devtools/same-device" {
-			f.fail(w, "token: client id %q", in.ClientID)
-			return
-		}
 		switch in.GrantType {
 		case "authorization_code":
 			if !regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`).MatchString(in.CodeVerifier) {
@@ -131,6 +143,10 @@ func (f *fakeSignin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			sum := sha256.Sum256([]byte(in.CodeVerifier))
 			switch {
+			case in.ClientID != f.clientID:
+				f.fail(w, "token: code exchange for client %q, but the code was issued to %q", in.ClientID, f.clientID)
+			case f.expireCode:
+				f.denied(w, "AUTHCODE_EXPIRED")
 			case in.Code != "auth-code" || f.codeUsed:
 				f.fail(w, "token: code %q unknown or already used", in.Code)
 			case base64.RawURLEncoding.EncodeToString(sum[:]) != f.challenge:
@@ -139,7 +155,7 @@ func (f *fakeSignin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				f.fail(w, "token: redirect_uri %q differs from the authorize request's %q", in.RedirectURI, f.redirectURI)
 			default:
 				f.codeUsed = true
-				f.boundKey = key
+				f.boundKey, f.boundClient = key, in.ClientID
 				f.issue(w)
 			}
 		case "refresh_token":
@@ -149,6 +165,8 @@ func (f *fakeSignin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				f.denied(w, f.rejectRefresh)
 			case key != f.boundKey:
 				f.fail(w, "token: refresh proved a different DPoP key than the sign-in bound")
+			case in.ClientID != f.boundClient:
+				f.fail(w, "token: refresh for client %q, but the session was signed in with %q", in.ClientID, f.boundClient)
 			case in.RefreshToken != f.refreshToken:
 				f.denied(w, "TOKEN_EXPIRED")
 			default:
@@ -569,5 +587,122 @@ func TestLoginTokenKeyring(t *testing.T) {
 	}
 	if _, err := tokens.Get(testLoginSession); !errors.Is(err, keyring.ErrKeyNotFound) {
 		t.Errorf("Get after RemoveAll: err = %v, want ErrKeyNotFound", err)
+	}
+}
+
+// crossDeviceProvider signs in with a browser "on another device": the test
+// plays the user, reading the printed URL, visiting it and pasting back what
+// the confirmation page shows, passed through edit.
+func (env *loginTestEnv) crossDeviceProvider(t *testing.T, edit func(string) string) *LoginSessionProvider {
+	t.Helper()
+	p := env.provider(0)
+	p.CrossDevice = true
+	var printed strings.Builder
+	p.stderr = &printed
+	p.readSignInCode = func(string) (string, error) {
+		u := regexp.MustCompile(regexp.QuoteMeta(env.signin.url) + `/v1/authorize\?\S+`).FindString(printed.String())
+		if u == "" {
+			return "", fmt.Errorf("no sign-in URL printed in %q", printed.String())
+		}
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, u, nil)
+		if err != nil {
+			return "", err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		shown, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return "", err
+		}
+		return edit(string(shown)), nil
+	}
+	return p
+}
+
+func TestLoginSession_SignsInFromAnotherDevice(t *testing.T) {
+	env := newLoginTestEnv(t)
+	// A terminal may wrap a long paste.
+	wrapped := func(shown string) string { return "  " + shown[:20] + "\n" + shown[20:] + "\n" }
+
+	creds := retrieve(t, env.crossDeviceProvider(t, wrapped))
+
+	if env.opens() != 0 {
+		t.Errorf("browser opened %d times, want none: the browser is on another device", env.opens())
+	}
+	if creds.AccessKeyID != "ASIA1" {
+		t.Errorf("credentials = %+v, want the signed-in session", creds)
+	}
+	stored, err := (&LoginTokenKeyring{Keyring: env.keyring}).Get(testLoginSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.ClientID != "arn:aws:signin:::devtools/cross-device" {
+		t.Errorf("stored client = %q, want the cross-device client", stored.ClientID)
+	}
+
+	// Refreshing needs no browser on either device.
+	if creds := retrieve(t, env.provider(0)); creds.AccessKeyID != "ASIA2" || env.signin.refreshes != 1 {
+		t.Errorf("credentials = %+v after %d refreshes, want a refresh of the cross-device session", creds, env.signin.refreshes)
+	}
+}
+
+func TestLoginSession_RejectsACodeFromAnotherSignIn(t *testing.T) {
+	env := newLoginTestEnv(t)
+	otherSignIn := func(string) string {
+		return base64.StdEncoding.EncodeToString([]byte("code=auth-code&state=someone-elses"))
+	}
+
+	_, err := env.crossDeviceProvider(t, otherSignIn).Retrieve(context.Background())
+
+	if err == nil || !strings.Contains(err.Error(), "different sign-in") {
+		t.Errorf("err = %v, want the code refused as belonging to a different sign-in", err)
+	}
+	if env.signin.issued != 0 {
+		t.Errorf("%d sessions issued, want the code never exchanged", env.signin.issued)
+	}
+	if _, err := (&LoginTokenKeyring{Keyring: env.keyring}).Get(testLoginSession); err == nil {
+		t.Error("a session was stored, want nothing")
+	}
+}
+
+func TestLoginSession_ReportsAnExpiredCode(t *testing.T) {
+	env := newLoginTestEnv(t)
+	env.signin.expireCode = true
+
+	_, err := env.crossDeviceProvider(t, func(shown string) string { return shown }).Retrieve(context.Background())
+
+	if err == nil || !strings.Contains(err.Error(), "expired before it was used") {
+		t.Errorf("err = %v, want the expired code explained", err)
+	}
+}
+
+func TestCodeFromPaste(t *testing.T) {
+	const state = "the-state"
+	query := "code=auth-code&state=" + state
+	for name, tc := range map[string]struct {
+		paste, wantCode, wantErr string
+	}{
+		"standard base64":       {paste: base64.StdEncoding.EncodeToString([]byte(query)), wantCode: "auth-code"},
+		"unpadded":              {paste: base64.RawStdEncoding.EncodeToString([]byte(query)), wantCode: "auth-code"},
+		"URL-safe":              {paste: base64.URLEncoding.EncodeToString([]byte(query + "&x=??>>")), wantCode: "auth-code"},
+		"URL-safe, unpadded":    {paste: base64.RawURLEncoding.EncodeToString([]byte(query)), wantCode: "auth-code"},
+		"not base64":            {paste: "auth-code", wantErr: "not the code the sign-in page showed"},
+		"another sign-in":       {paste: base64.StdEncoding.EncodeToString([]byte("code=auth-code&state=other")), wantErr: "different sign-in"},
+		"no state":              {paste: base64.StdEncoding.EncodeToString([]byte("code=auth-code")), wantErr: "different sign-in"},
+		"sign-in refused":       {paste: base64.StdEncoding.EncodeToString([]byte("error=access_denied&error_description=no&state=" + state)), wantErr: "access_denied: no"},
+		"no authorization code": {paste: base64.StdEncoding.EncodeToString([]byte("state=" + state)), wantErr: "no authorization code"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, err := codeFromPaste(tc.paste, state)
+			switch {
+			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+				t.Errorf("err = %v, want %q", err, tc.wantErr)
+			case tc.wantErr == "" && (err != nil || code != tc.wantCode):
+				t.Errorf("code, err = %q, %v, want %q", code, err, tc.wantCode)
+			}
+		})
 	}
 }

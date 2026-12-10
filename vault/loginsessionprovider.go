@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	crand "crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -29,13 +30,17 @@ import (
 	ststypes "github.com/aws/aws-sdk-go-v2/service/sts/types"
 	"github.com/aws/smithy-go/middleware"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
+	"github.com/byteness/aws-vault/v7/prompt"
 	"github.com/byteness/keyring"
 )
 
-// loginClientID is the AWS Sign-In client the AWS CLI's `aws login` uses for a
-// browser on the same machine. Sign-In has no client registration, and only
-// honours a loopback redirect for this client.
-const loginClientID = "arn:aws:signin:::devtools/same-device"
+// The AWS Sign-In clients the AWS CLI's `aws login` uses. Sign-In has no
+// client registration. It honours a loopback redirect only for the same-device
+// client, and its own confirmation page only for the cross-device client.
+const (
+	loginClientID            = "arn:aws:signin:::devtools/same-device"
+	loginCrossDeviceClientID = "arn:aws:signin:::devtools/cross-device"
+)
 
 // LoginSessionProvider gets credentials from an AWS Sign-In session, the
 // browser sign-in `aws login` uses, keeping the session in the keyring instead
@@ -69,6 +74,13 @@ type LoginSessionProvider struct {
 	// UseStdout prints the sign-in URL instead of opening a browser.
 	UseStdout bool
 
+	// CrossDevice signs in with a browser on any device: the user opens the
+	// printed URL there and pastes back the code the sign-in page shows.
+	CrossDevice bool
+
+	// readSignInCode asks the user for that code.
+	readSignInCode func(message string) (string, error)
+
 	// CallerIdentity returns the ARN the credentials belong to.
 	CallerIdentity func(context.Context, aws.Credentials) (string, error)
 
@@ -95,6 +107,7 @@ func NewLoginSessionProvider(loginKeyring, sessionKeyring keyring.Keyring, confi
 		MaxAge:            config.LoginSessionMaxAge,
 		Browser:           config.SSOBrowser,
 		UseStdout:         config.SSOUseStdout,
+		CrossDevice:       config.SSOUseStdout || inSSHSession(),
 		CallerIdentity: func(ctx context.Context, creds aws.Credentials) (string, error) {
 			cfg := NewAwsConfigWithCredsProvider(credentials.StaticCredentialsProvider{Value: creds}, config.Region, config.STSRegionalEndpoints, config.EndpointURL)
 			out, err := sts.NewFromConfig(cfg).GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
@@ -252,8 +265,9 @@ func (p *LoginSessionProvider) refresh(ctx context.Context, data *LoginTokenData
 // loginSignInTimeout is a variable so tests can shorten it.
 var loginSignInTimeout = defaultPKCESignInTimeout
 
-// signIn runs the AWS Sign-In authorization code flow with PKCE in the
-// browser, binding the session to a new DPoP key.
+// signIn runs the AWS Sign-In authorization code flow with PKCE, in a browser
+// on this machine or, with CrossDevice, on any device, binding the session to
+// a new DPoP key.
 func (p *LoginSessionProvider) signIn(ctx context.Context) (aws.Credentials, error) {
 	verifierBytes := make([]byte, 32)
 	if _, err := crand.Read(verifierBytes); err != nil {
@@ -267,55 +281,31 @@ func (p *LoginSessionProvider) signIn(ctx context.Context) (aws.Credentials, err
 		return aws.Credentials{}, fmt.Errorf("generating DPoP key: %w", err)
 	}
 
-	cbServer, err := newOauthCallbackServer(ctx)
-	if err != nil {
-		return aws.Credentials{}, fmt.Errorf("failed to create oauthCallbackServer: %w", err)
+	authorize := p.authorizeOnThisDevice
+	clientID := loginClientID
+	if p.CrossDevice {
+		authorize = p.authorizeOnAnotherDevice
+		clientID = loginCrossDeviceClientID
 	}
-	defer cbServer.shutdown() //nolint:contextcheck // must run even after ctx is cancelled
-	go func() {
-		if err := cbServer.Serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("Failed to run oauthCallbackServer: %s", err)
-		}
-	}()
-	redirectURI := cbServer.redirectURI()
-
-	authorizeURL, err := p.authorizeURL(ctx)
+	code, redirectURI, err := authorize(ctx, base64.RawURLEncoding.EncodeToString(challenge[:]))
 	if err != nil {
 		return aws.Credentials{}, err
-	}
-	authorizeURL.RawQuery = url.Values{
-		"response_type":         {"code"},
-		"client_id":             {loginClientID},
-		"state":                 {cbServer.state},
-		"code_challenge_method": {"SHA-256"},
-		"scope":                 {"openid"},
-		"redirect_uri":          {redirectURI},
-		"code_challenge":        {base64.RawURLEncoding.EncodeToString(challenge[:])},
-	}.Encode()
-	p.openOrPrintURL(authorizeURL.String())
-
-	var r oauthCallbackResult
-	select {
-	case r = <-cbServer.resultChan:
-	case <-ctx.Done():
-		return aws.Credentials{}, fmt.Errorf("aborted waiting for the sign-in callback: %w", ctx.Err())
-	case <-time.After(loginSignInTimeout):
-		return aws.Credentials{}, fmt.Errorf("sign-in did not complete in the browser within %s", loginSignInTimeout)
-	}
-	if r.err != nil {
-		return aws.Credentials{}, r.err
 	}
 
 	out, err := p.Client.CreateOAuth2Token(ctx, &signin.CreateOAuth2TokenInput{
 		TokenInput: &signintypes.CreateOAuth2TokenRequestBody{
-			ClientId:     aws.String(loginClientID),
+			ClientId:     aws.String(clientID),
 			GrantType:    aws.String("authorization_code"),
-			Code:         aws.String(r.code),
+			Code:         aws.String(code),
 			CodeVerifier: aws.String(verifier),
 			RedirectUri:  aws.String(redirectURI),
 		},
 	}, withDPoP(key))
 	if err != nil {
+		var denied *signintypes.AccessDeniedException
+		if errors.As(err, &denied) && denied.Error_ == signintypes.OAuth2ErrorCodeAuthcodeExpired {
+			return aws.Credentials{}, fmt.Errorf("signing in to login session %s: the sign-in code expired before it was used, sign in again: %w", p.SessionName, err)
+		}
 		return aws.Credentials{}, fmt.Errorf("signing in to login session %s: %w", p.SessionName, err)
 	}
 	if out.TokenOutput == nil || aws.ToString(out.TokenOutput.RefreshToken) == "" {
@@ -329,7 +319,7 @@ func (p *LoginSessionProvider) signIn(ctx context.Context) (aws.Credentials, err
 	data := &LoginTokenData{
 		RefreshToken: aws.ToString(out.TokenOutput.RefreshToken),
 		DPoPKey:      string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})),
-		ClientID:     loginClientID,
+		ClientID:     clientID,
 		SignInRegion: p.Region,
 		SignedInAt:   p.timeNow(),
 	}
@@ -355,6 +345,108 @@ func (p *LoginSessionProvider) signIn(ctx context.Context) (aws.Credentials, err
 	return creds, nil
 }
 
+// authorizeOnThisDevice gets an authorization code through a browser on this
+// machine, which Sign-In redirects back to a loopback listener.
+func (p *LoginSessionProvider) authorizeOnThisDevice(ctx context.Context, challenge string) (code, redirectURI string, err error) {
+	cbServer, err := newOauthCallbackServer(ctx)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to create oauthCallbackServer: %w", err)
+	}
+	defer cbServer.shutdown() //nolint:contextcheck // must run even after ctx is cancelled
+	go func() {
+		if err := cbServer.Serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("Failed to run oauthCallbackServer: %s", err)
+		}
+	}()
+	redirectURI = cbServer.redirectURI()
+
+	authorizeURL, err := p.authorizeURL(ctx, loginClientID, cbServer.state, redirectURI, challenge)
+	if err != nil {
+		return "", "", err
+	}
+	p.openOrPrintURL(authorizeURL)
+
+	var r oauthCallbackResult
+	select {
+	case r = <-cbServer.resultChan:
+	case <-ctx.Done():
+		return "", "", fmt.Errorf("aborted waiting for the sign-in callback: %w", ctx.Err())
+	case <-time.After(loginSignInTimeout):
+		return "", "", fmt.Errorf("sign-in did not complete in the browser within %s", loginSignInTimeout)
+	}
+	if r.err != nil {
+		return "", "", r.err
+	}
+	return r.code, redirectURI, nil
+}
+
+// authorizeOnAnotherDevice gets an authorization code through a browser on
+// any device. Nothing there can reach a listener here, so Sign-In shows the
+// result on its confirmation page and the user pastes it back.
+func (p *LoginSessionProvider) authorizeOnAnotherDevice(ctx context.Context, challenge string) (code, redirectURI string, err error) {
+	stateBytes := make([]byte, 32)
+	if _, err := crand.Read(stateBytes); err != nil {
+		return "", "", fmt.Errorf("generating state: %w", err)
+	}
+	state := base64.RawURLEncoding.EncodeToString(stateBytes)
+
+	endpoint, err := p.endpoint(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	redirectURI = endpoint.JoinPath("v1", "sessions", "confirmation").String()
+	authorizeURL, err := p.authorizeURL(ctx, loginCrossDeviceClientID, state, redirectURI, challenge)
+	if err != nil {
+		return "", "", err
+	}
+	_, _ = fmt.Fprintf(p.errOut(), "Sign in as %s at this AWS sign-in page in a browser on any device (Ctrl-C to abort)\n%s\n", p.SessionName, authorizeURL)
+
+	read := p.readSignInCode
+	if read == nil {
+		read = prompt.TerminalPrompt
+	}
+	paste, err := read("Then paste the code the sign-in page shows: ")
+	if err != nil {
+		return "", "", fmt.Errorf("reading the sign-in code (signing in from another device needs a terminal): %w", err)
+	}
+	code, err = codeFromPaste(paste, state)
+	return code, redirectURI, err
+}
+
+// codeFromPaste reads the authorization code out of what Sign-In's
+// confirmation page shows: base64 of the query string a loopback redirect
+// would have carried. Any base64 alphabet and padding is accepted, and
+// whitespace is ignored, since a terminal may wrap the pasted value. The state
+// must match before anything else in it is believed: it is what shows the code
+// answers this sign-in, not one someone else started.
+func codeFromPaste(paste, state string) (string, error) {
+	compact := strings.Join(strings.Fields(paste), "")
+	var decoded []byte
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if b, err := enc.DecodeString(compact); err == nil {
+			decoded = b
+			break
+		}
+	}
+	if decoded == nil {
+		return "", errors.New("that is not the code the sign-in page showed: copy all of it")
+	}
+	q, err := url.ParseQuery(string(decoded))
+	if err != nil {
+		return "", errors.New("that is not the code the sign-in page showed: copy all of it")
+	}
+	if subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(state)) != 1 {
+		return "", errors.New("that code is from a different sign-in: sign in again with the URL printed here")
+	}
+	if e := q.Get("error"); e != "" {
+		return "", fmt.Errorf("the sign-in was refused: %s: %s", e, q.Get("error_description"))
+	}
+	if q.Get("code") == "" {
+		return "", errors.New("the code the sign-in page showed has no authorization code in it")
+	}
+	return q.Get("code"), nil
+}
+
 // credentials turns a token response into credentials, ending them no later
 // than MaxAge after the sign-in.
 func (p *LoginSessionProvider) credentials(out *signintypes.CreateOAuth2TokenResponseBody, data *LoginTokenData) (aws.Credentials, error) {
@@ -378,9 +470,9 @@ func (p *LoginSessionProvider) credentials(out *signintypes.CreateOAuth2TokenRes
 	}, nil
 }
 
-// authorizeURL derives the /v1/authorize page, which isn't a modeled
-// operation, from the client's resolved endpoint so every partition works.
-func (p *LoginSessionProvider) authorizeURL(ctx context.Context) (*url.URL, error) {
+// endpoint resolves the Sign-In endpoint from the client's options, so the
+// pages that aren't modeled operations work in every partition.
+func (p *LoginSessionProvider) endpoint(ctx context.Context) (*url.URL, error) {
 	o := p.Client.Options()
 	e, err := o.EndpointResolverV2.ResolveEndpoint(ctx, signin.EndpointParameters{
 		Region:         aws.String(o.Region),
@@ -393,7 +485,26 @@ func (p *LoginSessionProvider) authorizeURL(ctx context.Context) (*url.URL, erro
 	if e.URI.Scheme == "" || e.URI.Host == "" {
 		return nil, fmt.Errorf("sign-In endpoint %q is not an absolute URL", e.URI.String())
 	}
-	return e.URI.JoinPath("v1", "authorize"), nil
+	return &e.URI, nil
+}
+
+// authorizeURL is the /v1/authorize page that starts a sign-in.
+func (p *LoginSessionProvider) authorizeURL(ctx context.Context, clientID, state, redirectURI, challenge string) (string, error) {
+	endpoint, err := p.endpoint(ctx)
+	if err != nil {
+		return "", err
+	}
+	u := endpoint.JoinPath("v1", "authorize")
+	u.RawQuery = url.Values{
+		"response_type":         {"code"},
+		"client_id":             {clientID},
+		"state":                 {state},
+		"code_challenge_method": {"SHA-256"},
+		"scope":                 {"openid"},
+		"redirect_uri":          {redirectURI},
+		"code_challenge":        {challenge},
+	}.Encode()
+	return u.String(), nil
 }
 
 func (p *LoginSessionProvider) openOrPrintURL(url string) {

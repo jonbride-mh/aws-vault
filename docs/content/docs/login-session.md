@@ -50,8 +50,8 @@ https://eu-west-1.signin.aws.amazon.com/v1/authorize?...
 
 The first time, AWS Vault opens the sign-in page in your browser, like `aws login`. AWS asks you to approve the
 sign-in there, even when you are already signed in to the console. After that AWS Vault gets new credentials with the
-refresh token, without the browser, until the session ends or `login_session_max_age` passes. `--stdout` and
-`--browser` work as they do for [SSO](../sso/#signing-in).
+refresh token, without the browser, until the session ends or `login_session_max_age` passes. `--browser` works as
+it does for [SSO](../sso/#signing-in).
 
 When the session has ended, AWS Vault opens the sign-in page again and waits for you, as it does for SSO. That
 includes commands that only wanted credentials, such as a tool calling `credential_process` in the background. To
@@ -59,8 +59,30 @@ never have the browser open for those, set `login_session_reauth = error` in the
 `AWS_VAULT_LOGIN_SESSION_REAUTH=error`: an ended session then stops with an error, and you sign in again by running
 `aws-vault clear <profile>` and using the profile, which signs in as it did the first time.
 
-The browser must be on the same machine as AWS Vault: the sign-in returns to AWS Vault on `127.0.0.1`. Signing in with
-a browser on another machine, for example over SSH, is not supported yet.
+### Signing in from another device
+
+With `--stdout` (or `AWS_VAULT_STDOUT`), or in an SSH session, AWS Vault doesn't open a browser. It prints the sign-in
+URL instead, for you to open in a browser on any device, and asks you to paste back the code that the sign-in page
+shows once you have approved. This is the `aws login --remote` flow, and it is when [SSO](../sso/#signing-in) uses the
+device code flow. It needs a terminal to paste the code into.
+
+```shell
+$ aws-vault exec --stdout deploy -- aws sts get-caller-identity
+Sign in as arn:aws:iam::111122223333:user/alice at this AWS sign-in page in a browser on any device (Ctrl-C to abort)
+https://eu-west-1.signin.aws.amazon.com/v1/authorize?...
+Then paste the code the sign-in page shows:
+```
+
+AWS Vault checks that the code belongs to the sign-in it started before using it. The code expires after a short time,
+so paste it soon after you approve.
+
+With the [`keychain` backend](../backends/#keychain), an SSH session can't show the macOS Keychain's password prompt.
+If the aws-vault keychain is locked, AWS Vault stops with `User interaction is not allowed`, so unlock it in the SSH
+session first:
+
+```shell
+security unlock-keychain ~/Library/Keychains/aws-vault.keychain-db
+```
 
 ## Credential lifetimes
 

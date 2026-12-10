@@ -286,3 +286,43 @@ func TestLoginSessionReauthReachesTheProvider(t *testing.T) {
 		}
 	}
 }
+
+// As SSO switches to the device code flow, a login session signs in with a
+// browser on another device when --stdout is set or in an SSH session.
+func TestLoginSessionSignsInFromAnotherDeviceWhen(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		useStdout  bool
+		sshSession bool
+		want       bool
+	}{
+		{"on this machine", false, false, false},
+		{"--stdout", true, false, true},
+		{"in an SSH session", false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, v := range []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"} {
+				t.Setenv(v, "")
+			}
+			if tc.sshSession {
+				t.Setenv("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22")
+			}
+			configFile, err := vault.LoadConfig(newConfigFile(t, loginSessionConfig))
+			if err != nil {
+				t.Fatal(err)
+			}
+			config, err := vault.NewConfigLoader(vault.ProfileConfig{SSOUseStdout: tc.useStdout}, configFile, "login").GetProfileConfig("login")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ckr := newSeededKeyring(t, "")
+			p, err := vault.NewTempCredentialsProvider(config, ckr, ckr.Keyring, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := p.(*vault.CachedSessionProvider).SessionProvider.(*vault.LoginSessionProvider).CrossDevice; got != tc.want {
+				t.Errorf("cross-device = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
