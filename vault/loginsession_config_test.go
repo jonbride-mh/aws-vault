@@ -267,7 +267,7 @@ func TestLoginSessionReauthReachesTheProvider(t *testing.T) {
 		{"login", "", true},
 		{"login-reauth", "", true},
 		{"login-no-reauth", "", false},
-		// --login-reauth and AWS_VAULT_LOGIN_REAUTH override the profile, like other flags.
+		// --login-session-reauth and AWS_VAULT_LOGIN_SESSION_REAUTH override the profile, like other flags.
 		{"login", "error", false},
 		{"login-no-reauth", "browser", true},
 	} {

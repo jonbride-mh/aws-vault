@@ -409,7 +409,7 @@ func TestLoginSession_StopsWhenTheSessionHasEnded(t *testing.T) {
 			if err == nil {
 				t.Fatal("Retrieve succeeded, want an error saying the session has ended")
 			}
-			for _, want := range []string{"work", "has ended", "aws-vault clear work", "--login-reauth=browser"} {
+			for _, want := range []string{"work", "has ended", "aws-vault clear work", "--login-session-reauth=browser"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("err = %q, want it to mention %q", err, want)
 				}

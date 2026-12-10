@@ -27,8 +27,8 @@ A profile signs in with AWS Sign-In when it has `login_session`:
 * `login_session_max_age` Optional. How long AWS Vault keeps using one sign-in, for example `4h`. After that the
   session has ended, as if AWS Sign-In had ended it. Without it, the session lasts until AWS Sign-In ends it.
 * `login_session_reauth` Optional. What happens when the session has ended: `browser`, the default, opens the sign-in
-  page again; `error` stops and tells you how to sign in again. The `--login-reauth` flag and `AWS_VAULT_LOGIN_REAUTH`
-  override it.
+  page again; `error` stops and tells you how to sign in again. The `--login-session-reauth` flag and
+  `AWS_VAULT_LOGIN_SESSION_REAUTH` override it.
 
 ```ini
 [profile login]
@@ -56,7 +56,7 @@ refresh token, without the browser, until the session ends or `login_session_max
 When the session has ended, AWS Vault opens the sign-in page again and waits for you, as it does for SSO. That
 includes commands that only wanted credentials, such as a tool calling `credential_process` in the background. To
 never have the browser open for those, set `login_session_reauth = error` in the profile, or
-`AWS_VAULT_LOGIN_REAUTH=error`: an ended session then stops with an error, and you sign in again by running
+`AWS_VAULT_LOGIN_SESSION_REAUTH=error`: an ended session then stops with an error, and you sign in again by running
 `aws-vault clear <profile>` and using the profile, which signs in as it did the first time.
 
 The browser must be on the same machine as AWS Vault: the sign-in returns to AWS Vault on `127.0.0.1`. Signing in with

@@ -865,7 +865,7 @@ func (c *ProfileConfig) HasWebIdentity() bool {
 	return c.WebIdentityTokenFile != "" || c.WebIdentityTokenProcess != ""
 }
 
-// Values of login_session_reauth and --login-reauth.
+// Values of login_session_reauth and --login-session-reauth.
 const (
 	LoginSessionReauthBrowser = "browser"
 	LoginSessionReauthError   = "error"
