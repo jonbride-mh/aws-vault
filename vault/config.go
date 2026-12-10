@@ -158,6 +158,7 @@ type ProfileSection struct {
 	MfaProcess              string `ini:"mfa_process,omitempty"`
 	LoginSession            string `ini:"login_session,omitempty"`
 	LoginSessionMaxAge      string `ini:"login_session_max_age,omitempty"`
+	LoginSessionReauth      string `ini:"login_session_reauth,omitempty"`
 }
 
 // SSOSessionSection is a [sso-session] section of the config file
@@ -484,6 +485,14 @@ func (cl *ConfigLoader) populateFromConfigFile(config *ProfileConfig, profileNam
 		}
 		config.LoginSessionMaxAge = maxAge
 	}
+	if config.LoginSessionReauth == "" && psection.LoginSessionReauth != "" {
+		switch psection.LoginSessionReauth {
+		case LoginSessionReauthBrowser, LoginSessionReauthError:
+			config.LoginSessionReauth = psection.LoginSessionReauth
+		default:
+			return fmt.Errorf("parsing login_session_reauth profile setting: %q is not %s or %s", psection.LoginSessionReauth, LoginSessionReauthBrowser, LoginSessionReauthError)
+		}
+	}
 	if sessionTags := psection.SessionTags; sessionTags != "" && config.SessionTags == nil {
 		err := config.SetSessionTags(sessionTags)
 		if err != nil {
@@ -791,6 +800,11 @@ type ProfileConfig struct {
 	// LoginSessionMaxAge is how long a sign-in is used for before aws-vault asks
 	// for a new one, from login_session_max_age. Zero leaves it to AWS Sign-In.
 	LoginSessionMaxAge time.Duration
+
+	// LoginSessionReauth is what happens when a login session has ended:
+	// LoginSessionReauthBrowser signs in again in the browser, and anything
+	// else, the default, stops with an error until the user signs in on purpose.
+	LoginSessionReauth string
 }
 
 // SetSessionTags parses a comma separated key=vaue string and sets Config.SessionTags map
@@ -850,6 +864,12 @@ func (c *ProfileConfig) HasSSOStartURL() bool {
 func (c *ProfileConfig) HasWebIdentity() bool {
 	return c.WebIdentityTokenFile != "" || c.WebIdentityTokenProcess != ""
 }
+
+// Values of login_session_reauth and --login-reauth.
+const (
+	LoginSessionReauthBrowser = "browser"
+	LoginSessionReauthError   = "error"
+)
 
 // HasLoginSession reports whether the profile signs in with AWS Sign-In, like `aws login`.
 func (c *ProfileConfig) HasLoginSession() bool {

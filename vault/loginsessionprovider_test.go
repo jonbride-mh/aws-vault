@@ -360,14 +360,16 @@ func TestLoginSession_RefreshesStoredSession(t *testing.T) {
 }
 
 // When Sign-In says the session is over, the user signs in again there and then.
-func TestLoginSession_SignsInAgainWhenTheSessionHasExpired(t *testing.T) {
+func TestLoginSession_SignsInAgainWhenAllowed(t *testing.T) {
 	for _, code := range []string{"TOKEN_EXPIRED", "USER_CREDENTIALS_CHANGED"} {
 		t.Run(code, func(t *testing.T) {
 			env := newLoginTestEnv(t)
 			retrieve(t, env.provider(0))
 			env.signin.rejectRefresh = code
+			p := env.provider(0)
+			p.ReauthWithBrowser = true
 
-			creds := retrieve(t, env.provider(0))
+			creds := retrieve(t, p)
 
 			if env.opens() != 2 {
 				t.Errorf("browser opened %d times, want a second sign-in", env.opens())
@@ -381,6 +383,46 @@ func TestLoginSession_SignsInAgainWhenTheSessionHasExpired(t *testing.T) {
 
 // Other refresh failures, such as missing permissions, are reported rather
 // than hidden behind a browser window.
+// By default, a session that has ended needs the user to sign in again on
+// purpose: a command that only wanted credentials doesn't open the browser.
+func TestLoginSession_StopsWhenTheSessionHasEnded(t *testing.T) {
+	for name, end := range map[string]func(*loginTestEnv, *LoginSessionProvider){
+		"TOKEN_EXPIRED": func(env *loginTestEnv, _ *LoginSessionProvider) { env.signin.rejectRefresh = "TOKEN_EXPIRED" },
+		"USER_CREDENTIALS_CHANGED": func(env *loginTestEnv, _ *LoginSessionProvider) {
+			env.signin.rejectRefresh = "USER_CREDENTIALS_CHANGED"
+		},
+		"login_session_max_age": func(_ *loginTestEnv, p *LoginSessionProvider) {
+			p.MaxAge = 4 * time.Hour
+			p.now = func() time.Time { return time.Now().Add(4*time.Hour + time.Second) }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newLoginTestEnv(t)
+			retrieve(t, env.provider(0))
+			p := env.provider(0)
+			p.ProfileName = "work"
+			end(env, p)
+
+			_, err := p.Retrieve(context.Background())
+
+			if err == nil {
+				t.Fatal("Retrieve succeeded, want an error saying the session has ended")
+			}
+			for _, want := range []string{"work", "has ended", "aws-vault clear work", "login_session_reauth"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("err = %q, want it to mention %q", err, want)
+				}
+			}
+			if env.opens() != 1 {
+				t.Errorf("browser opened %d times, want no second sign-in", env.opens())
+			}
+			if _, err := (&LoginTokenKeyring{Keyring: env.keyring}).Get(testLoginSession); err != nil {
+				t.Errorf("stored session: %v, want it kept until the user clears it", err)
+			}
+		})
+	}
+}
+
 func TestLoginSession_ReportsOtherRefreshErrors(t *testing.T) {
 	env := newLoginTestEnv(t)
 	retrieve(t, env.provider(0))
@@ -406,6 +448,7 @@ func TestLoginSession_MaxAge(t *testing.T) {
 		env := newLoginTestEnv(t)
 		retrieve(t, env.provider(0))
 		p := env.provider(4 * time.Hour)
+		p.ReauthWithBrowser = true
 		p.now = func() time.Time { return time.Now().Add(4*time.Hour + time.Second) }
 
 		retrieve(t, p)

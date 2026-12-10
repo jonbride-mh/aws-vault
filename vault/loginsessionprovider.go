@@ -41,10 +41,19 @@ const loginClientID = "arn:aws:signin:::devtools/same-device"
 // browser sign-in `aws login` uses, keeping the session in the keyring instead
 // of ~/.aws/login/cache. Session credentials last at most 15 minutes; the
 // refresh token gets new ones without the browser until Sign-In ends the
-// session or MaxAge passes, and then the browser sign-in runs again.
+// session or MaxAge passes. Then, if ReauthWithBrowser is set, the browser
+// sign-in runs again.
 type LoginSessionProvider struct {
 	// SessionName is the profile's login_session: the identity to sign in as.
 	SessionName string
+
+	// ProfileName names the profile in errors.
+	ProfileName string
+
+	// ReauthWithBrowser signs in again in the browser when the session has
+	// ended. Without it, only a first sign-in opens the browser, and an ended
+	// session is an error until the user clears it.
+	ReauthWithBrowser bool
 
 	// Region is where a new session is created.
 	Region string
@@ -77,13 +86,15 @@ func NewLoginSessionProvider(loginKeyring, sessionKeyring keyring.Keyring, confi
 	}
 
 	p := &LoginSessionProvider{
-		SessionName: config.LoginSession,
-		Region:      config.Region,
-		Client:      signin.NewFromConfig(aws.Config{Region: config.Region}),
-		TokenCache:  &LoginTokenKeyring{Keyring: loginKeyring},
-		MaxAge:      config.LoginSessionMaxAge,
-		Browser:     config.SSOBrowser,
-		UseStdout:   config.SSOUseStdout,
+		SessionName:       config.LoginSession,
+		ProfileName:       config.ProfileName,
+		ReauthWithBrowser: config.LoginSessionReauth == LoginSessionReauthBrowser,
+		Region:            config.Region,
+		Client:            signin.NewFromConfig(aws.Config{Region: config.Region}),
+		TokenCache:        &LoginTokenKeyring{Keyring: loginKeyring},
+		MaxAge:            config.LoginSessionMaxAge,
+		Browser:           config.SSOBrowser,
+		UseStdout:         config.SSOUseStdout,
 		CallerIdentity: func(ctx context.Context, creds aws.Credentials) (string, error) {
 			cfg := NewAwsConfigWithCredsProvider(credentials.StaticCredentialsProvider{Value: creds}, config.Region, config.STSRegionalEndpoints, config.EndpointURL)
 			out, err := sts.NewFromConfig(cfg).GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
@@ -159,16 +170,31 @@ func (p *LoginSessionProvider) retrieve(ctx context.Context) (aws.Credentials, e
 	case err != nil:
 		return aws.Credentials{}, err
 	case p.MaxAge > 0 && !p.timeNow().Before(data.SignedInAt.Add(p.MaxAge)):
-		log.Printf("login session %s: signed in at %s, longer ago than login_session_max_age %s", p.SessionName, data.SignedInAt.Format(time.RFC3339), p.MaxAge)
+		return p.ended(ctx, fmt.Sprintf("signed in at %s, longer ago than login_session_max_age %s", data.SignedInAt.Format(time.RFC3339), p.MaxAge))
 	default:
 		creds, err := p.refresh(ctx, data)
 		if !errors.Is(err, errLoginSessionEnded) {
 			return creds, err
 		}
-		log.Printf("login session %s: %s", p.SessionName, err)
+		return p.ended(ctx, strings.TrimPrefix(err.Error(), errLoginSessionEnded.Error()+": "))
 	}
 
 	return p.signIn(ctx)
+}
+
+// ended handles a stored session that only a new sign-in can replace. The
+// browser opens again only when the user has allowed it: otherwise a command
+// that just wanted credentials, perhaps run in the background, would bring up
+// a sign-in page nobody asked for.
+func (p *LoginSessionProvider) ended(ctx context.Context, reason string) (aws.Credentials, error) {
+	if p.ReauthWithBrowser {
+		log.Printf("login session %s has ended (%s): signing in again", p.SessionName, reason)
+		return p.signIn(ctx)
+	}
+	return aws.Credentials{}, fmt.Errorf("profile %s: login session %s has ended (%s). "+
+		"To sign in again, run `aws-vault clear %s` and use the profile again; "+
+		"to sign in again automatically, set login_session_reauth = browser in the profile",
+		p.ProfileName, p.SessionName, reason, p.ProfileName)
 }
 
 // errLoginSessionEnded means only a new sign-in will get credentials.
@@ -216,7 +242,7 @@ func (p *LoginSessionProvider) refresh(ctx context.Context, data *LoginTokenData
 
 	// Sign-In has already retired the refresh token that was just spent, so a
 	// failure to store the new one is logged rather than returned: these
-	// credentials are still good, and the next run signs in again.
+	// credentials are still good, and the next refresh fails as an ended session.
 	data.RefreshToken = aws.ToString(out.TokenOutput.RefreshToken)
 	if err := p.TokenCache.Set(p.SessionName, data); err != nil {
 		log.Printf("login session %s: storing the refreshed session failed: %s", p.SessionName, err)

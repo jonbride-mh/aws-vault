@@ -24,6 +24,16 @@ login_session = arn:aws:iam::111122223333:user/alice
 login_session_max_age = four hours
 region = eu-west-1
 
+[profile login-reauth]
+login_session = arn:aws:iam::111122223333:user/alice
+login_session_reauth = browser
+region = eu-west-1
+
+[profile login-bad-reauth]
+login_session = arn:aws:iam::111122223333:user/alice
+login_session_reauth = sometimes
+region = eu-west-1
+
 [profile login-no-region]
 login_session = arn:aws:iam::111122223333:user/alice
 
@@ -222,6 +232,50 @@ region = eu-west-1
 		}
 		if got := fmt.Sprintf("%T", p.(*vault.CachedSessionProvider).SessionProvider); got != want {
 			t.Errorf("%s: provider = %s, want %s", name, got, want)
+		}
+	}
+}
+
+func TestConfigParsesLoginSessionReauth(t *testing.T) {
+	config, err := loadLoginProfile(t, "login-reauth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.LoginSessionReauth != "browser" {
+		t.Errorf("reauth = %q, want browser", config.LoginSessionReauth)
+	}
+	if _, err := loadLoginProfile(t, "login-bad-reauth"); err == nil || !strings.Contains(err.Error(), "login_session_reauth") {
+		t.Errorf("err = %v, want the bad login_session_reauth reported", err)
+	}
+}
+
+func TestLoginSessionReauthReachesTheProvider(t *testing.T) {
+	configFile, err := vault.LoadConfig(newConfigFile(t, loginSessionConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		profile, flag string
+		want          bool
+	}{
+		{"login", "", false},
+		{"login-reauth", "", true},
+		{"login", "browser", true},
+		// --login-reauth and AWS_VAULT_LOGIN_REAUTH override the profile, like other flags.
+		{"login-reauth", "error", false},
+	} {
+		config, err := vault.NewConfigLoader(vault.ProfileConfig{LoginSessionReauth: tc.flag}, configFile, tc.profile).GetProfileConfig(tc.profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ckr := newSeededKeyring(t, "")
+		p, err := vault.NewTempCredentialsProvider(config, ckr, ckr.Keyring, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lp := p.(*vault.CachedSessionProvider).SessionProvider.(*vault.LoginSessionProvider)
+		if lp.ReauthWithBrowser != tc.want || lp.ProfileName != tc.profile {
+			t.Errorf("profile %s, flag %q: reauth = %v, profile = %q, want %v, %q", tc.profile, tc.flag, lp.ReauthWithBrowser, lp.ProfileName, tc.want, tc.profile)
 		}
 	}
 }

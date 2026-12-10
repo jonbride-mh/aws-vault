@@ -128,8 +128,9 @@ func TestCompletion_Flags(t *testing.T) {
 		words []string
 		want  []string
 	}{
-		{[]string{"exec", "--"}, []string{"--no-session", "--duration", "--stdout", "--device-code", "--browser", "--backend"}},
-		{[]string{"export", "--"}, []string{"--format", "--no-session", "--stdout"}},
+		{[]string{"exec", "--"}, []string{"--no-session", "--duration", "--stdout", "--device-code", "--browser", "--login-reauth", "--backend"}},
+		{[]string{"export", "--"}, []string{"--format", "--no-session", "--stdout", "--login-reauth"}},
+		{[]string{"login", "--"}, []string{"--login-reauth"}},
 		{[]string{"sso", "export", "--"}, []string{"--format", "--sso-session", "--stdout", "--device-code", "--browser"}},
 		{[]string{"sso", "list-accounts", "--"}, []string{"--format", "--sso-session"}},
 		{[]string{"sso", "list-account-roles", "--"}, []string{"--account-id", "--format", "--sso-session"}},
