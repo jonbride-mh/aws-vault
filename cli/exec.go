@@ -124,8 +124,8 @@ func ConfigureExecCommand(app *kingpin.Application, a *AwsVault) {
 		Envar("AWS_VAULT_BROWSER").
 		StringVar(&input.Browser)
 
-	cmd.Flag("login-reauth", "When a login_session profile's session has ended: browser signs in again (the default), error stops without opening the browser. Overrides login_session_reauth").
-		Envar("AWS_VAULT_LOGIN_REAUTH").
+	cmd.Flag("login-session-reauth", "When a login_session profile's session has ended: browser signs in again (the default), error stops without opening the browser. Overrides login_session_reauth").
+		Envar("AWS_VAULT_LOGIN_SESSION_REAUTH").
 		EnumVar(&input.LoginReauth, vault.LoginSessionReauthBrowser, vault.LoginSessionReauthError)
 
 	cmd.Flag("profile-env", "Set AWS_PROFILE instead of injecting AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY").

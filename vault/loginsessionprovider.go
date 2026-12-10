@@ -204,7 +204,7 @@ func (p *LoginSessionProvider) ended(ctx context.Context, reason string) (aws.Cr
 		return p.signIn(ctx)
 	}
 	return aws.Credentials{}, fmt.Errorf("profile %s: login session %s has ended (%s). "+
-		"To sign in again, run `aws-vault clear %s` and use the profile again, or use --login-reauth=browser",
+		"To sign in again, run `aws-vault clear %s` and use the profile again, or use --login-session-reauth=browser",
 		p.ProfileName, p.SessionName, reason, p.ProfileName)
 }
 
