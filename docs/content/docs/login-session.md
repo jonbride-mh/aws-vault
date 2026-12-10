@@ -76,6 +76,14 @@ Then paste the code the sign-in page shows:
 AWS Vault checks that the code belongs to the sign-in it started before using it. The code expires after a short time,
 so paste it soon after you approve.
 
+With the [`keychain` backend](../backends/#keychain), an SSH session can't show the macOS Keychain's password prompt.
+If the aws-vault keychain is locked, AWS Vault stops with `User interaction is not allowed`, so unlock it in the SSH
+session first:
+
+```shell
+security unlock-keychain ~/Library/Keychains/aws-vault.keychain-db
+```
+
 ## Credential lifetimes
 
 AWS Sign-In issues session credentials that last at most 15 minutes. `aws-vault exec` puts credentials in the
