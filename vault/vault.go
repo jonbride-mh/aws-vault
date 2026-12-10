@@ -579,11 +579,6 @@ func (t *TempCredentialsCreator) GetProviderForProfile(config *ProfileConfig) (a
 		return NewSSORoleCredentialsProvider(t.Keyring.Keyring, t.SessionKeyring, config, !t.DisableCache, t.ParallelSafe)
 	}
 
-	if config.HasLoginSession() {
-		log.Printf("profile %s: using login session %s", config.ProfileName, config.LoginSession)
-		return NewLoginSessionProvider(t.Keyring.Keyring, t.SessionKeyring, config, !t.DisableCache, t.ParallelSafe)
-	}
-
 	if config.HasWebIdentity() {
 		log.Printf("profile %s: using web identity", config.ProfileName)
 		return NewAssumeRoleWithWebIdentityProvider(t.SessionKeyring, config, !t.DisableCache, t.ParallelSafe)
@@ -592,6 +587,13 @@ func (t *TempCredentialsCreator) GetProviderForProfile(config *ProfileConfig) (a
 	if config.HasCredentialProcess() {
 		log.Printf("profile %s: using credential process", config.ProfileName)
 		return NewCredentialProcessProvider(t.SessionKeyring, config, !t.DisableCache, t.ParallelSafe)
+	}
+
+	// Last, so a login_session that `aws login` wrote into a profile that already
+	// gets credentials another way doesn't change how it does.
+	if config.HasLoginSession() {
+		log.Printf("profile %s: using login session %s", config.ProfileName, config.LoginSession)
+		return NewLoginSessionProvider(t.Keyring.Keyring, t.SessionKeyring, config, !t.DisableCache, t.ParallelSafe)
 	}
 
 	return nil, fmt.Errorf("profile %s: credentials missing", config.ProfileName)
@@ -603,6 +605,7 @@ func (t *TempCredentialsCreator) GetProviderForProfile(config *ProfileConfig) (a
 //   - AssumeRole and AssumeRoleWithWebIdentity: the role_arn account
 //   - source_profile without role_arn: the source profile's account
 //   - SSO: sso_account_id
+//   - login_session: the login session's account
 //   - otherwise the explicit aws_account_id setting
 func AccountIDForProfile(config *ProfileConfig, keyring *CredentialKeyring) (string, error) {
 	hasStoredCredentials, err := keyring.Has(config.ProfileName)
@@ -623,10 +626,10 @@ func AccountIDForProfile(config *ProfileConfig, keyring *CredentialKeyring) (str
 		}
 	case config.HasSSOStartURL():
 		accountID = config.SSOAccountID
-	case config.HasLoginSession():
-		accountID = accountIDFromARN(config.LoginSession)
 	case config.HasWebIdentity():
 		accountID = accountIDFromARN(config.RoleARN)
+	case config.HasLoginSession():
+		accountID = accountIDFromARN(config.LoginSession)
 	}
 
 	if accountID == "" {

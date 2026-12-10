@@ -21,7 +21,8 @@ A profile signs in with AWS Sign-In when it has `login_session`:
   `aws login` works as it is. AWS Vault checks that the identity you sign in as in the browser is this one, and refuses
   to keep the session otherwise. For a role, any session of that role matches. In `[default]`, where `aws login`
   without `--profile` writes it, it applies to the default profile and to profiles that `include_profile = default`,
-  not to every profile.
+  not to every profile. A profile that already gets credentials another way (stored credentials, `source_profile`,
+  SSO, a web identity or `credential_process`) keeps doing so, and ignores `login_session`.
 * `region` The region to sign in to. Required.
 * `login_session_max_age` Optional. How long AWS Vault keeps using one sign-in before it asks you to sign in again,
   for example `4h`. Without it you sign in again only when AWS Sign-In ends the session.

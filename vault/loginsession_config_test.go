@@ -1,6 +1,7 @@
 package vault_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -185,5 +186,42 @@ include_profile = default
 	}
 	if _, ok := p.(*vault.CachedSessionProvider).SessionProvider.(*vault.AssumeRoleWithWebIdentityProvider); !ok {
 		t.Errorf("webidentity: provider = %T, want web identity", p.(*vault.CachedSessionProvider).SessionProvider)
+	}
+}
+
+// Profiles that already got credentials another way keep doing so: a
+// login_session that `aws login` also wrote into one doesn't change it.
+func TestLoginSessionDoesNotOverrideExistingSources(t *testing.T) {
+	configFile, err := vault.LoadConfig(newConfigFile(t, []byte(`
+[profile credproc]
+credential_process = /bin/true
+login_session = arn:aws:iam::111122223333:user/alice
+region = eu-west-1
+
+[profile webidentity]
+role_arn = arn:aws:iam::555555555555:role/Web
+web_identity_token_file = /tmp/token
+login_session = arn:aws:iam::111122223333:user/alice
+region = eu-west-1
+`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"credproc":    "*vault.CredentialProcessProvider",
+		"webidentity": "*vault.AssumeRoleWithWebIdentityProvider",
+	} {
+		config, err := vault.NewConfigLoader(vault.ProfileConfig{}, configFile, name).GetProfileConfig(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ckr := newSeededKeyring(t, "")
+		p, err := vault.NewTempCredentialsProvider(config, ckr, ckr.Keyring, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprintf("%T", p.(*vault.CachedSessionProvider).SessionProvider); got != want {
+			t.Errorf("%s: provider = %s, want %s", name, got, want)
+		}
 	}
 }
