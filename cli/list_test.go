@@ -388,3 +388,45 @@ func TestListCommandSharedKeyringSessionsNotMarkedUnused(t *testing.T) {
 		t.Errorf("session in a shared keyring marked unused:\n%s", output)
 	}
 }
+
+// A stored login session shows under the profiles that use it, labelled with
+// the identity it signs in as, and in --sessions.
+func TestListCommandShowsLoginSessions(t *testing.T) {
+	const alice = "arn:aws:iam::111122223333:user/alice"
+	configFile := writeTempConfig(t, []byte(`
+[profile alice]
+login_session = `+alice+`
+region = eu-west-1
+
+[profile bob]
+login_session = arn:aws:iam::111122223333:user/bob
+region = eu-west-1
+`))
+	kr := keyring.NewArrayKeyring([]keyring.Item{
+		{Key: "login:" + alice, Data: []byte(`{}`)},
+	})
+
+	const label = "login:111122223333:user/alice"
+	output := captureListOutput(t, listCommandInput{}, configFile, kr)
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		switch fields[0] {
+		case "alice":
+			if !strings.Contains(line, label) {
+				t.Errorf("alice row %q, want %s", line, label)
+			}
+		case "bob", "-":
+			if strings.Contains(line, "login:") {
+				t.Errorf("row %q shows a login session it doesn't have", line)
+			}
+		}
+	}
+
+	output = captureListOutput(t, listCommandInput{OnlySessions: true}, configFile, kr)
+	if strings.TrimSpace(output) != label {
+		t.Errorf("--sessions output = %q, want %s", output, label)
+	}
+}

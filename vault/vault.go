@@ -507,7 +507,7 @@ func (t *TempCredentialsCreator) primeWithGetSessionToken(config *ProfileConfig,
 
 func requiresRoleChainingDurationCap(credsProvider aws.CredentialsProvider) bool {
 	switch p := credsProvider.(type) {
-	case *SessionTokenProvider, *AssumeRoleProvider:
+	case *SessionTokenProvider, *AssumeRoleProvider, *LoginSessionProvider:
 		return true
 	case *CachedSessionProvider:
 		return requiresRoleChainingDurationCap(p.SessionProvider)
@@ -589,6 +589,13 @@ func (t *TempCredentialsCreator) GetProviderForProfile(config *ProfileConfig) (a
 		return NewCredentialProcessProvider(t.SessionKeyring, config, !t.DisableCache, t.ParallelSafe)
 	}
 
+	// Last, so a login_session that `aws login` wrote into a profile that already
+	// gets credentials another way doesn't change how it does.
+	if config.HasLoginSession() {
+		log.Printf("profile %s: using login session %s", config.ProfileName, config.LoginSession)
+		return NewLoginSessionProvider(t.Keyring.Keyring, t.SessionKeyring, config, !t.DisableCache, t.ParallelSafe)
+	}
+
 	return nil, fmt.Errorf("profile %s: credentials missing", config.ProfileName)
 }
 
@@ -598,6 +605,7 @@ func (t *TempCredentialsCreator) GetProviderForProfile(config *ProfileConfig) (a
 //   - AssumeRole and AssumeRoleWithWebIdentity: the role_arn account
 //   - source_profile without role_arn: the source profile's account
 //   - SSO: sso_account_id
+//   - login_session: the login session's account
 //   - otherwise the explicit aws_account_id setting
 func AccountIDForProfile(config *ProfileConfig, keyring *CredentialKeyring) (string, error) {
 	hasStoredCredentials, err := keyring.Has(config.ProfileName)
@@ -620,6 +628,8 @@ func AccountIDForProfile(config *ProfileConfig, keyring *CredentialKeyring) (str
 		accountID = config.SSOAccountID
 	case config.HasWebIdentity():
 		accountID = accountIDFromARN(config.RoleARN)
+	case config.HasLoginSession():
+		accountID = accountIDFromARN(config.LoginSession)
 	}
 
 	if accountID == "" {

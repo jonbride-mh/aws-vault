@@ -75,6 +75,22 @@ func clearCommand(input clearCommandInput, awsConfigFile *vault.ConfigFile, keyr
 		}
 	}
 
+	loginTokens := &vault.LoginTokenKeyring{Keyring: keyring}
+	if input.ProfileName == "" {
+		n, err := loginTokens.RemoveAll()
+		if err != nil {
+			return err
+		}
+		numTokensRemoved += n
+	} else if profileSection, ok := awsConfigFile.ProfileSection(input.ProfileName); ok && profileSection.LoginSession != "" {
+		if _, err := loginTokens.Get(profileSection.LoginSession); err == nil {
+			if err := loginTokens.Remove(profileSection.LoginSession); err != nil {
+				return err
+			}
+			numTokensRemoved++
+		}
+	}
+
 	fmt.Printf("Cleared %d sessions.\n", numSessionsRemoved+numTokensRemoved)
 
 	return nil

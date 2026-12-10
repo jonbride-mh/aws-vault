@@ -35,6 +35,7 @@ type execCommandInput struct {
 	NoSession        bool
 	UseStdout        bool
 	UseDeviceCode    bool
+	LoginReauth      string
 	Browser          string
 	ShowHelpMessages bool
 	UseProfileEnv    bool
@@ -123,6 +124,10 @@ func ConfigureExecCommand(app *kingpin.Application, a *AwsVault) {
 		Envar("AWS_VAULT_BROWSER").
 		StringVar(&input.Browser)
 
+	cmd.Flag("login-session-reauth", "When a login_session profile's session has ended: browser signs in again (the default), error stops without opening the browser. Overrides login_session_reauth").
+		Envar("AWS_VAULT_LOGIN_SESSION_REAUTH").
+		EnumVar(&input.LoginReauth, vault.LoginSessionReauthBrowser, vault.LoginSessionReauthError)
+
 	cmd.Flag("profile-env", "Set AWS_PROFILE instead of injecting AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY").
 		OverrideDefaultFromEnvar("AWS_VAULT_PROFILE_ENV").
 		BoolVar(&input.UseProfileEnv)
@@ -148,6 +153,7 @@ func ConfigureExecCommand(app *kingpin.Application, a *AwsVault) {
 		input.Config.SSOUseStdout = input.UseStdout
 		input.Config.SSOUseDeviceCode = input.UseDeviceCode
 		input.Config.SSOBrowser = input.Browser
+		input.Config.LoginSessionReauth = input.LoginReauth
 		input.ShowHelpMessages = !a.Debug && input.Command == "" && isATerminal() && os.Getenv("AWS_VAULT_DISABLE_HELP_MESSAGE") != "1"
 
 		// Validate before branching so --json is covered, and before any keyring prompt.

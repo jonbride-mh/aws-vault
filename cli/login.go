@@ -25,6 +25,7 @@ type loginCommandInput struct {
 	ProfileName     string
 	UseStdout       bool
 	UseDeviceCode   bool
+	LoginReauth     string
 	Browser         string
 	Path            string
 	Config          vault.ProfileConfig
@@ -77,6 +78,10 @@ func ConfigureLoginCommand(app *kingpin.Application, a *AwsVault) {
 		Envar("AWS_VAULT_BROWSER").
 		StringVar(&input.Browser)
 
+	cmd.Flag("login-session-reauth", "When a login_session profile's session has ended: browser signs in again (the default), error stops without opening the browser. Overrides login_session_reauth").
+		Envar("AWS_VAULT_LOGIN_SESSION_REAUTH").
+		EnumVar(&input.LoginReauth, vault.LoginSessionReauthBrowser, vault.LoginSessionReauthError)
+
 	cmd.Arg("profile", "Name of the profile. If none given, credentials will be sourced from env vars").
 		Default(os.Getenv("AWS_PROFILE")).
 		HintAction(a.MustGetProfileNames).
@@ -91,6 +96,7 @@ func ConfigureLoginCommand(app *kingpin.Application, a *AwsVault) {
 		// --stdout is for the console URL only, not SSOUseStdout.
 		input.Config.SSOUseDeviceCode = input.UseDeviceCode
 		input.Config.SSOBrowser = input.Browser
+		input.Config.LoginSessionReauth = input.LoginReauth
 		input.ParallelSafe = a.ParallelSafe
 		keyring, sessionKeyring, err := a.Keyrings()
 		if err != nil {

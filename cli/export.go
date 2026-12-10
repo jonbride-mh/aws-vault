@@ -24,6 +24,7 @@ type exportCommandInput struct {
 	NoSession       bool
 	UseStdout       bool
 	UseDeviceCode   bool
+	LoginReauth     string
 	Browser         string
 	ParallelSafe    bool
 }
@@ -74,6 +75,10 @@ func ConfigureExportCommand(app *kingpin.Application, a *AwsVault) {
 		Envar("AWS_VAULT_BROWSER").
 		StringVar(&input.Browser)
 
+	cmd.Flag("login-session-reauth", "When a login_session profile's session has ended: browser signs in again (the default), error stops without opening the browser. Overrides login_session_reauth").
+		Envar("AWS_VAULT_LOGIN_SESSION_REAUTH").
+		EnumVar(&input.LoginReauth, vault.LoginSessionReauthBrowser, vault.LoginSessionReauthError)
+
 	cmd.Arg("profile", "Name of the profile").
 		//Required().
 		HintAction(a.MustGetProfileNames).
@@ -88,6 +93,7 @@ func ConfigureExportCommand(app *kingpin.Application, a *AwsVault) {
 		input.Config.SSOUseStdout = input.UseStdout
 		input.Config.SSOUseDeviceCode = input.UseDeviceCode
 		input.Config.SSOBrowser = input.Browser
+		input.Config.LoginSessionReauth = input.LoginReauth
 
 		f, err := a.AwsConfigFile()
 		if err != nil {
