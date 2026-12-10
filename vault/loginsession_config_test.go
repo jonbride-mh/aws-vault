@@ -29,6 +29,11 @@ login_session = arn:aws:iam::111122223333:user/alice
 login_session_reauth = browser
 region = eu-west-1
 
+[profile login-no-reauth]
+login_session = arn:aws:iam::111122223333:user/alice
+login_session_reauth = error
+region = eu-west-1
+
 [profile login-bad-reauth]
 login_session = arn:aws:iam::111122223333:user/alice
 login_session_reauth = sometimes
@@ -258,11 +263,13 @@ func TestLoginSessionReauthReachesTheProvider(t *testing.T) {
 		profile, flag string
 		want          bool
 	}{
-		{"login", "", false},
+		// Like SSO, an ended session signs in again unless the user has said not to.
+		{"login", "", true},
 		{"login-reauth", "", true},
-		{"login", "browser", true},
+		{"login-no-reauth", "", false},
 		// --login-reauth and AWS_VAULT_LOGIN_REAUTH override the profile, like other flags.
-		{"login-reauth", "error", false},
+		{"login", "error", false},
+		{"login-no-reauth", "browser", true},
 	} {
 		config, err := vault.NewConfigLoader(vault.ProfileConfig{LoginSessionReauth: tc.flag}, configFile, tc.profile).GetProfileConfig(tc.profile)
 		if err != nil {

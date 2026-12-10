@@ -802,8 +802,8 @@ type ProfileConfig struct {
 	LoginSessionMaxAge time.Duration
 
 	// LoginSessionReauth is what happens when a login session has ended:
-	// LoginSessionReauthBrowser signs in again in the browser, and anything
-	// else, the default, stops with an error until the user signs in on purpose.
+	// LoginSessionReauthError stops with an error until the user signs in on
+	// purpose, and anything else, the default, signs in again in the browser.
 	LoginSessionReauth string
 }
 

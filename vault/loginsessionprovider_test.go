@@ -383,8 +383,9 @@ func TestLoginSession_SignsInAgainWhenAllowed(t *testing.T) {
 
 // Other refresh failures, such as missing permissions, are reported rather
 // than hidden behind a browser window.
-// By default, a session that has ended needs the user to sign in again on
-// purpose: a command that only wanted credentials doesn't open the browser.
+// With login_session_reauth = error, a session that has ended needs the user to
+// sign in again on purpose: a command that only wanted credentials doesn't
+// open the browser.
 func TestLoginSession_StopsWhenTheSessionHasEnded(t *testing.T) {
 	for name, end := range map[string]func(*loginTestEnv, *LoginSessionProvider){
 		"TOKEN_EXPIRED": func(env *loginTestEnv, _ *LoginSessionProvider) { env.signin.rejectRefresh = "TOKEN_EXPIRED" },
@@ -408,7 +409,7 @@ func TestLoginSession_StopsWhenTheSessionHasEnded(t *testing.T) {
 			if err == nil {
 				t.Fatal("Retrieve succeeded, want an error saying the session has ended")
 			}
-			for _, want := range []string{"work", "has ended", "aws-vault clear work", "login_session_reauth"} {
+			for _, want := range []string{"work", "has ended", "aws-vault clear work", "--login-reauth=browser"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("err = %q, want it to mention %q", err, want)
 				}

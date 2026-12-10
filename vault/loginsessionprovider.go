@@ -51,8 +51,8 @@ type LoginSessionProvider struct {
 	ProfileName string
 
 	// ReauthWithBrowser signs in again in the browser when the session has
-	// ended. Without it, only a first sign-in opens the browser, and an ended
-	// session is an error until the user clears it.
+	// ended, as SSO does. Without it, only a first sign-in opens the browser,
+	// and an ended session is an error until the user clears it.
 	ReauthWithBrowser bool
 
 	// Region is where a new session is created.
@@ -88,7 +88,7 @@ func NewLoginSessionProvider(loginKeyring, sessionKeyring keyring.Keyring, confi
 	p := &LoginSessionProvider{
 		SessionName:       config.LoginSession,
 		ProfileName:       config.ProfileName,
-		ReauthWithBrowser: config.LoginSessionReauth == LoginSessionReauthBrowser,
+		ReauthWithBrowser: config.LoginSessionReauth != LoginSessionReauthError,
 		Region:            config.Region,
 		Client:            signin.NewFromConfig(aws.Config{Region: config.Region}),
 		TokenCache:        &LoginTokenKeyring{Keyring: loginKeyring},
@@ -182,18 +182,16 @@ func (p *LoginSessionProvider) retrieve(ctx context.Context) (aws.Credentials, e
 	return p.signIn(ctx)
 }
 
-// ended handles a stored session that only a new sign-in can replace. The
-// browser opens again only when the user has allowed it: otherwise a command
-// that just wanted credentials, perhaps run in the background, would bring up
-// a sign-in page nobody asked for.
+// ended handles a stored session that only a new sign-in can replace: by
+// signing in again, as SSO does, unless the user has asked aws-vault never to
+// open the browser for a command that only wanted credentials.
 func (p *LoginSessionProvider) ended(ctx context.Context, reason string) (aws.Credentials, error) {
 	if p.ReauthWithBrowser {
 		log.Printf("login session %s has ended (%s): signing in again", p.SessionName, reason)
 		return p.signIn(ctx)
 	}
 	return aws.Credentials{}, fmt.Errorf("profile %s: login session %s has ended (%s). "+
-		"To sign in again, run `aws-vault clear %s` and use the profile again; "+
-		"to sign in again automatically, set login_session_reauth = browser in the profile",
+		"To sign in again, run `aws-vault clear %s` and use the profile again, or use --login-reauth=browser",
 		p.ProfileName, p.SessionName, reason, p.ProfileName)
 }
 

@@ -75,7 +75,7 @@ func ConfigureExportCommand(app *kingpin.Application, a *AwsVault) {
 		Envar("AWS_VAULT_BROWSER").
 		StringVar(&input.Browser)
 
-	cmd.Flag("login-reauth", "When a login_session profile's session has ended: browser signs in again, error stops (the default). Overrides login_session_reauth").
+	cmd.Flag("login-reauth", "When a login_session profile's session has ended: browser signs in again (the default), error stops without opening the browser. Overrides login_session_reauth").
 		Envar("AWS_VAULT_LOGIN_REAUTH").
 		EnumVar(&input.LoginReauth, vault.LoginSessionReauthBrowser, vault.LoginSessionReauthError)
 

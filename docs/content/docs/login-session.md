@@ -26,8 +26,8 @@ A profile signs in with AWS Sign-In when it has `login_session`:
 * `region` The region to sign in to. Required.
 * `login_session_max_age` Optional. How long AWS Vault keeps using one sign-in, for example `4h`. After that the
   session has ended, as if AWS Sign-In had ended it. Without it, the session lasts until AWS Sign-In ends it.
-* `login_session_reauth` Optional. What happens when the session has ended: `error`, the default, stops and tells you
-  how to sign in again; `browser` opens the sign-in page again. The `--login-reauth` flag and `AWS_VAULT_LOGIN_REAUTH`
+* `login_session_reauth` Optional. What happens when the session has ended: `browser`, the default, opens the sign-in
+  page again; `error` stops and tells you how to sign in again. The `--login-reauth` flag and `AWS_VAULT_LOGIN_REAUTH`
   override it.
 
 ```ini
@@ -53,11 +53,11 @@ sign-in there, even when you are already signed in to the console. After that AW
 refresh token, without the browser, until the session ends or `login_session_max_age` passes. `--stdout` and
 `--browser` work as they do for [SSO](../sso/#signing-in).
 
-When the session has ended, AWS Vault doesn't open the browser by itself: a command that only wanted credentials, such
-as a tool calling `credential_process` in the background, would otherwise bring up a sign-in page nobody asked for.
-Instead it stops with an error. To sign in again, run `aws-vault clear <profile>` and use the profile again, which
-signs in as it did the first time. To have AWS Vault open the browser again by itself, set
-`login_session_reauth = browser` in the profile, or use `--login-reauth=browser` or `AWS_VAULT_LOGIN_REAUTH=browser`.
+When the session has ended, AWS Vault opens the sign-in page again and waits for you, as it does for SSO. That
+includes commands that only wanted credentials, such as a tool calling `credential_process` in the background. To
+never have the browser open for those, set `login_session_reauth = error` in the profile, or
+`AWS_VAULT_LOGIN_REAUTH=error`: an ended session then stops with an error, and you sign in again by running
+`aws-vault clear <profile>` and using the profile, which signs in as it did the first time.
 
 The browser must be on the same machine as AWS Vault: the sign-in returns to AWS Vault on `127.0.0.1`. Signing in with
 a browser on another machine, for example over SSH, is not supported yet.
